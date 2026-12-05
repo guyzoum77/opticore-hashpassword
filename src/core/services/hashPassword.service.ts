@@ -40,6 +40,19 @@ export interface HashPasswordOptions {
     allowWeakParameters?: boolean;
 }
 
+/**
+ * Error thrown by HashPasswordService when a hash, an encryption or a decryption cannot be performed. Every failure
+ * used to be logged and returned as a value (`undefined`, `""` or the error message itself), which a caller could
+ * store as if it were a hash or a ciphertext. `code` identifies the failure; `cause` keeps the underlying error.
+ */
+export class HashPasswordError extends Error {
+    constructor(readonly code: "INVALID_PASSWORD" | "WEAK_PARAMETERS" | "UNSUPPORTED_ALGORITHM" | "PASSWORD_TOO_LONG" | "HASH_FAILED" | "ENCRYPTION_FAILED" | "DECRYPTION_FAILED" | "SALT_FAILED",
+                message: string, options?: { cause?: unknown }) {
+        super(message, options);
+        this.name = "HashPasswordError";
+    }
+}
+
 export class HashPasswordService extends HashContractAbstract {
 
     /**
@@ -63,7 +76,7 @@ export class HashPasswordService extends HashContractAbstract {
      *
      * The method encryptPasswordRSA is encrypting the hashed password using the public RSA key.
      *
-     * Return encrypted data or handled error if any parameters are not provided or are wrong
+     * Return encrypted data; throws HashPasswordError (ENCRYPTION_FAILED) if any parameter is missing or wrong
      */
     protected encryptPasswordRSA(password: string, publicKey: string, bufferEncoding: BufferEncoding): string {
         try {
@@ -80,8 +93,7 @@ export class HashPasswordService extends HashContractAbstract {
 
             return encrypted.toString(bufferEncoding);
         } catch (err: any) {
-            console.log(`${colors.red(`✘`)} ${colors.bgRed(`[ ${colors.bold(`${colors.white("Crypto publicEncrypt error")}`)} ]`)} | ${dateTimeFormattedUtils()} | [ ${colors.red(`${colors.bold("Error occurring at publicEncrypt level")}`)} ] | [ ${colors.bold(`${err.name}`)} ] ${colors.red(`${err.stack}`)} - ${colors.red(`${err.message}`)} - [ ${colors.red(`${colors.bold(`HttpCode`)}`)} ] ${colors.red(`${colors.bold(`406`)}`)} `);
-            return err.message;
+            throw new HashPasswordError("ENCRYPTION_FAILED", `RSA encryption failed: ${err?.message ?? err}`, { cause: err });
         }
     }
 
@@ -92,14 +104,13 @@ export class HashPasswordService extends HashContractAbstract {
      *
      * The method generateSalt is generating a random salt for hashing.
      *
-     * Return a strong pseudorandom data or handling an error and return the callback function
+     * Return a strong pseudorandom data; throws HashPasswordError (SALT_FAILED) on failure
      */
     protected generateSalt(length: number, bufferEncoding: BufferEncoding): string {
         try {
             return crypto.randomBytes(length).toString(bufferEncoding);
         } catch (err: any) {
-            console.log(`${colors.red(`✘`)} ${colors.bgRed(`[ ${colors.bold(`${colors.white("Crypto randomBytes error")}`)} ]`)} | ${dateTimeFormattedUtils()} | [ ${colors.red(`${colors.bold("Error occurring at randomBytes level")}`)} ] | [ ${colors.bold(`${err.name}`)} ] ${colors.red(`${err.stack}`)} - ${colors.red(`${err.message}`)} - [ ${colors.red(`${colors.bold(`HttpCode`)}`)} ] ${colors.red(`${colors.bold(` 406 `)}`)} `);
-            return err.message;
+            throw new HashPasswordError("SALT_FAILED", `Salt generation failed: ${err?.message ?? err}`, { cause: err });
         }
     }
 
@@ -111,7 +122,7 @@ export class HashPasswordService extends HashContractAbstract {
      *
      * The method decryptPasswordRSA is decrypting the encrypted password using the private RSA key
      *
-     * Return decrypted data or handled error if any parameters are not provided or are wrong
+     * Return decrypted data; throws HashPasswordError (DECRYPTION_FAILED) if any parameter is missing or wrong
      */
     public decryptPasswordRSA(encryptedPassword: string, privateKey: string, bufferEncoding: BufferEncoding): string {
         let decrypted;
@@ -119,8 +130,7 @@ export class HashPasswordService extends HashContractAbstract {
             const buffer: Buffer = Buffer.from(encryptedPassword, bufferEncoding);
             decrypted = crypto.privateDecrypt(privateKey, buffer);
         } catch (err: any) {
-            console.log(`${colors.red(`✘`)} ${colors.bgRed(`[ ${colors.bold(`${colors.white("Crypto privateDecrypt error")}`)} ]`)} | ${dateTimeFormattedUtils()} | [ ${colors.red(`${colors.bold("Error occurring at privateDecrypt level")}`)} ] | [ ${colors.bold(`${err.name}`)} ] ${colors.red(`${err.stack}`)} - ${colors.red(`${err.message}`)} - [ ${colors.red(`${colors.bold(`HttpCode`)}`)} ] ${colors.red(`${colors.bold(`406`)}`)} `);
-            return "";
+            throw new HashPasswordError("DECRYPTION_FAILED", `RSA decryption failed: ${err?.message ?? err}`, { cause: err });
         }
 
         return decrypted.toString(bufferEncoding);
@@ -156,7 +166,8 @@ export class HashPasswordService extends HashContractAbstract {
      * to HashAlgorithmType digest algorithm (sha256, sha512, or sha1 ...)
      * with a specified number of iterations, key length, and a bufferEncoding
      *
-     * Return data hashed or handled an any error
+     * Return data hashed; every failure (invalid password, weak parameters, unsupported algorithm, bcrypt input over
+     * 72 bytes, hashing or signing error) rejects with a HashPasswordError instead of resolving to undefined
      * @param privateRSAKey
      * @param options
      *
@@ -170,7 +181,7 @@ export class HashPasswordService extends HashContractAbstract {
                        keyLength: number, bufferEncoding: BufferEncoding | BinaryToTextEncoding, privateRSAKey: string,
                        options: HashPasswordOptions = {}): Promise<any> {
         if (typeof password !== "string") {
-            return console.log(`${colors.red(`✘`)} | ${dateTimeFormattedUtils()} | [ ${colors.red("Invalid password")} ] the password must be a string`);
+            throw new HashPasswordError("INVALID_PASSWORD", "The password must be a string");
         }
         switch (algorithm) {
             case "sha256":
@@ -181,25 +192,25 @@ export class HashPasswordService extends HashContractAbstract {
                 {
                     const weakParameter: string | null = this.weakPbkdf2Parameter(algorithm, salt, iterations, keyLength);
                     if (weakParameter && options?.allowWeakParameters !== true) {
-                        return console.log(`${colors.red(`✘`)} ${colors.bgRed(`${colors.bold(`${colors.white("Weak hash parameters")}`)}`)} | ${dateTimeFormattedUtils()} | [ ${colors.red(`${colors.bold(weakParameter)}`)} ] - [ ${colors.red(`${colors.bold(`HttpCode`)}`)} ] ${colors.red(`${colors.bold("406")}`)} `);
+                        throw new HashPasswordError("WEAK_PARAMETERS", `Weak hash parameters: ${weakParameter}`);
                     }
                     try {
                         const hash: string = (await pbkdf2Async(password, salt, iterations, keyLength, algorithm)).toString(bufferEncoding);
                         return { "signedHash": [salt, hash].join("$"), "hashedPassword": [salt, hash].join("$") };
                     } catch (error: any) {
-                        return console.log(`${colors.red(`✘`)} ${colors.bgRed(`${colors.bold(`${colors.white("Hash algorithm error")}`)}`)} | ${dateTimeFormattedUtils()} | [ ${colors.red(`${colors.bold("Unsupported")}`)} ] | [ ${colors.bold("Unsupported hash")} ] ${colors.red("")} - [ ${colors.red(`${colors.bold(`HttpCode`)}`)} ] ${colors.red(`${colors.bold("406")}`)} `);
+                        throw new HashPasswordError("HASH_FAILED", `PBKDF2 hashing failed: ${error?.message ?? error}`, { cause: error });
                     }
                 }
             case "bcrypt":
                 if (Buffer.byteLength(password, "utf8") > BCRYPT_MAX_PASSWORD_BYTES) {
-                    return console.log(`${colors.red(`✘`)} | ${dateTimeFormattedUtils()} | [ ${colors.red("bcrypt")} ] passwords longer than ${BCRYPT_MAX_PASSWORD_BYTES} bytes are refused (bcrypt would silently truncate them)`);
+                    throw new HashPasswordError("PASSWORD_TOO_LONG", `bcrypt refuses passwords longer than ${BCRYPT_MAX_PASSWORD_BYTES} bytes (it would silently truncate them)`);
                 }
                 try {
                     const dataEncrypted: string = await bcrypt.hash(password, await bcrypt.genSalt());
                     const signedHash: string = this.signHash(dataEncrypted, privateRSAKey);
                     return { "signedHash": signedHash, "hashPassword": dataEncrypted };
                 } catch (err: any) {
-                    return console.log(`${colors.red(`✘`)} ${colors.bgRed(`${colors.bold(`${colors.black("bcrypt Hashing error ")}`)}`)} | ${dateTimeFormattedUtils()} | [ ${colors.red(`${colors.bold("Error occurring at bcrypt level")}`)} ] - [ ${colors.red(`${err.code}`)} ] - ${colors.red(`${err.message}`)} - [ ${colors.red(`${colors.bold(`HttpCode`)}`)} ] ${colors.red(`${colors.bold("406")}`)} `);
+                    throw new HashPasswordError("HASH_FAILED", `bcrypt hashing failed: ${err?.message ?? err}`, { cause: err });
                 }
             case "argon2":
                 try {
@@ -215,15 +226,10 @@ export class HashPasswordService extends HashContractAbstract {
                     const signedHash: string = this.signHash(passHashed, privateRSAKey);
                     return { "signedHash": signedHash, "hashedPassword": passHashed };
                 } catch (e: any) {
-                    switch (e.code) {
-                        case "ERR_ASSERTION":
-                            return console.log(e.message)
-                        default:
-                            return console.log(e.message)
-                    }
+                    throw new HashPasswordError("HASH_FAILED", `argon2 hashing failed: ${e?.message ?? e}`, { cause: e });
                 }
             default:
-                return console.log(`${colors.red(`✘`)} ${colors.bgRed(`[ ${colors.bold(`${colors.white(" Unsupported hash ")}`)} ]`)} | ${dateTimeFormattedUtils()} | [ ${colors.red(`${colors.bold("Error occurring")}`)} ] | ${colors.red("the hash you entered is not supported, we suggest choosing valid hashes like SHA-256, Argon2 or others")} - [ ${colors.red(`${colors.bold(`HttpCode`)}`)} ] ${colors.red(`${colors.bold("406")}`)} `);
+                throw new HashPasswordError("UNSUPPORTED_ALGORITHM", `Unsupported hash algorithm "${String(algorithm)}": use argon2, bcrypt, sha256, sha512, sha3-256, sha3-512 or blake2b512`);
         }
     }
 

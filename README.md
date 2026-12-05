@@ -31,7 +31,10 @@ verifyHashPassword(storedHashedPassword: string, signedHashStored: any, storedSa
 For PBKDF2 (`sha*`, `blake2b512`) `hashPassword` resolves to `{ signedHash, hashedPassword }` (both `salt$hash`);
 for `argon2` to `{ signedHash, hashedPassword }` and for `bcrypt` to `{ signedHash, hashPassword }`, where `signedHash`
 is the RSA signature of the hash (made with `privateRSAKey`, checked with `publicRSAKey`).
-When a parameter is refused, `hashPassword` logs the reason and resolves to `undefined`.
+When a parameter is refused or hashing fails, `hashPassword` rejects with a `HashPasswordError` (exported) whose
+`code` is `INVALID_PASSWORD`, `WEAK_PARAMETERS`, `UNSUPPORTED_ALGORITHM`, `PASSWORD_TOO_LONG` or `HASH_FAILED`.
+`decryptPasswordRSA` throws `DECRYPTION_FAILED` (and the protected `encryptPasswordRSA` / `generateSalt` throw
+`ENCRYPTION_FAILED` / `SALT_FAILED`). `verifyHashPassword` never throws: it returns `false`.
 
 Exemple
 -------------
@@ -80,12 +83,15 @@ Security
 --------
 
 ### Breaking changes
-* PBKDF2 (`sha256`, `sha512`, `sha3-256`, `sha3-512`, `blake2b512`): new hashes with too few iterations, a key length under 16 bytes or a salt under 16 bytes are refused (`hashPassword` resolves to `undefined`) unless `allowWeakParameters: true`. Calls with 100 or 1000 iterations no longer produce a hash. Existing hashes still verify with their original parameters.
+* PBKDF2 (`sha256`, `sha512`, `sha3-256`, `sha3-512`, `blake2b512`): new hashes with too few iterations, a key length under 16 bytes or a salt under 16 bytes are refused (`hashPassword` rejects with `HashPasswordError` `WEAK_PARAMETERS`) unless `allowWeakParameters: true`. Calls with 100 or 1000 iterations no longer produce a hash. Existing hashes still verify with their original parameters.
 * `verifyHashPassword` returns `false` for any algorithm other than the supported ones (e.g. `md5`, `sha1`): arbitrary digests are refused.
 * bcrypt: passwords longer than 72 bytes (UTF-8) are refused by `hashPassword` and never match in `verifyHashPassword` (bcrypt would silently truncate them).
 * argon2: the `salt` argument is ignored (a fresh random 16-byte salt is used and embedded in the hash) and the cost is raised to at least 19 MiB / 2 passes.
 * RSA password encryption uses OAEP padding instead of PKCS#1 v1.5.
-* Non-string passwords are refused (`hashPassword` resolves to `undefined`, `verifyHashPassword` returns `false`).
+* Non-string passwords are refused (`hashPassword` rejects with `INVALID_PASSWORD`, `verifyHashPassword` returns `false`).
+* Every failure throws a `HashPasswordError` instead of being logged and returned as a value: `hashPassword` used to
+  resolve to `undefined`, `encryptPasswordRSA` and `generateSalt` returned the error message (which a caller could
+  store as a ciphertext or a salt) and `decryptPasswordRSA` returned `""`. Wrap the calls in `try`/`catch`.
 
 ### Defaults and limits
 PBKDF2 minimums for new hashes:
