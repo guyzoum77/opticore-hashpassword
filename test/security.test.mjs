@@ -6,18 +6,20 @@ import { createRequire } from "node:module";
 import { generateKeyPairSync, pbkdf2Sync } from "node:crypto";
 
 const require = createRequire(import.meta.url);
-const { HashPasswordService } = require(process.env.OPTICORE_HASH_PATH ?? "../dist/index.cjs");
+const { HashPasswordService, HashPasswordError } = require(process.env.OPTICORE_HASH_PATH ?? "../dist/index.cjs");
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
 const quiet = async (fn) => { const l = console.log, e = console.error; console.log = console.error = () => {}; try { return await fn(); } finally { console.log = l; console.error = e; } };
 const SALT = "0123456789abcdef0123";
 const service = new HashPasswordService();
+/** asserts that `promise` rejects with a HashPasswordError of that code (failures used to resolve to undefined). */
+const rejectsWith = (promise, code) => assert.rejects(promise, (err) => err instanceof HashPasswordError && err.code === code);
 
 test("PBKDF2: weak iteration counts, short keys and short salts are refused for NEW hashes", async () => {
-    assert.equal(await quiet(() => service.hashPassword("pw", SALT, "sha256", 100, 32, "hex", privateKey)), undefined);
-    assert.equal(await quiet(() => service.hashPassword("pw", SALT, "sha512", 1000, 32, "hex", privateKey)), undefined);
-    assert.equal(await quiet(() => service.hashPassword("pw", SALT, "sha512", 210000, 4, "hex", privateKey)), undefined);
-    assert.equal(await quiet(() => service.hashPassword("pw", "salt", "sha512", 210000, 32, "hex", privateKey)), undefined);
-    assert.equal(await quiet(() => service.hashPassword("pw", "", "sha512", 210000, 32, "hex", privateKey)), undefined);
+    await rejectsWith(service.hashPassword("pw", SALT, "sha256", 100, 32, "hex", privateKey), "WEAK_PARAMETERS");
+    await rejectsWith(service.hashPassword("pw", SALT, "sha512", 1000, 32, "hex", privateKey), "WEAK_PARAMETERS");
+    await rejectsWith(service.hashPassword("pw", SALT, "sha512", 210000, 4, "hex", privateKey), "WEAK_PARAMETERS");
+    await rejectsWith(service.hashPassword("pw", "salt", "sha512", 210000, 32, "hex", privateKey), "WEAK_PARAMETERS");
+    await rejectsWith(service.hashPassword("pw", "", "sha512", 210000, 32, "hex", privateKey), "WEAK_PARAMETERS");
     const strong = await service.hashPassword("pw", SALT, "sha512", 210000, 32, "hex", privateKey);
     assert.match(strong.hashedPassword, /^0123456789abcdef0123\$[0-9a-f]{64}$/);
 });
@@ -69,7 +71,7 @@ test("PBKDF2 runs asynchronously: the event loop keeps turning during a 600k-ite
 
 test("bcrypt: passwords over 72 bytes are refused (no silent truncation), prefix twins never match", async () => {
     const long = "a".repeat(80);
-    assert.equal(await quiet(() => service.hashPassword(long, SALT, "bcrypt", 0, 0, "hex", privateKey)), undefined);
+    await rejectsWith(service.hashPassword(long, SALT, "bcrypt", 0, 0, "hex", privateKey), "PASSWORD_TOO_LONG");
     const ok = await service.hashPassword("a".repeat(72), SALT, "bcrypt", 0, 0, "hex", privateKey);
     assert.equal(await service.verifyHashPassword(ok.hashPassword, ok.signedHash, null, "a".repeat(72), "bcrypt", 0, 0, "hex", publicKey), true);
     assert.equal(await service.verifyHashPassword(ok.hashPassword, ok.signedHash, null, "a".repeat(72) + "EXTRA", "bcrypt", 0, 0, "hex", publicKey), false);
@@ -98,7 +100,7 @@ test("argon2: a fresh random salt per hash and OWASP minimum cost, whatever the 
 
 test("non-string passwords are rejected", async () => {
     for (const pw of [null, undefined, 42, {}, ["pw"]]) {
-        assert.equal(await quiet(() => service.hashPassword(pw, SALT, "sha512", 210000, 32, "hex", privateKey)), undefined);
+        await rejectsWith(service.hashPassword(pw, SALT, "sha512", 210000, 32, "hex", privateKey), "INVALID_PASSWORD");
         assert.equal(await quiet(() => service.verifyHashPassword("s$x", "s$x", "s", pw, "sha512", 1000, 32, "hex", publicKey)), false);
     }
 });
@@ -108,4 +110,24 @@ test("RSA password encryption uses OAEP (PKCS#1 v1.5 is padding-oracle prone) an
     const cipher = new Probe().enc("s3cret");
     const plain = Buffer.from(new Probe().decryptPasswordRSA(cipher, privateKey, "base64"), "base64").toString();
     assert.equal(plain, "s3cret");
+});
+
+test("failures throw instead of returning a value that could be stored as a hash or a ciphertext", async () => {
+    await rejectsWith(service.hashPassword("pw", SALT, "md5", 1, 32, "hex", privateKey), "UNSUPPORTED_ALGORITHM");
+    // bcrypt / argon2 hashes are signed: a missing or invalid private key used to resolve to undefined
+    await rejectsWith(service.hashPassword("pw", SALT, "bcrypt", 0, 0, "hex", "not a key"), "HASH_FAILED");
+    await rejectsWith(service.hashPassword("pw", SALT, "argon2", 2, 19456, "hex", undefined), "HASH_FAILED");
+
+    class Probe extends HashPasswordService {
+        enc(p, key) { return this.encryptPasswordRSA(p, key, "base64"); }
+        salt(length) { return this.generateSalt(length, "hex"); }
+    }
+    const probe = new Probe();
+    // encryptPasswordRSA used to return err.message (a string a caller could store as the "ciphertext")
+    assert.throws(() => probe.enc("s3cret", "not a key"), (err) => err instanceof HashPasswordError && err.code === "ENCRYPTION_FAILED");
+    // decryptPasswordRSA used to return ""
+    assert.throws(() => probe.decryptPasswordRSA("AAAA", privateKey, "base64"), (err) => err instanceof HashPasswordError && err.code === "DECRYPTION_FAILED");
+    // generateSalt used to return err.message as the salt
+    assert.throws(() => probe.salt(-1), (err) => err instanceof HashPasswordError && err.code === "SALT_FAILED");
+    assert.match(probe.salt(16), /^[0-9a-f]{32}$/);
 });

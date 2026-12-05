@@ -1,5 +1,5 @@
-import {HashPasswordService} from "./core/services/hashPassword.service";
+import {HashPasswordService, HashPasswordError} from "./core/services/hashPassword.service";
 import type {HashPasswordOptions} from "./core/services/hashPassword.service";
 
-export { HashPasswordService };
+export { HashPasswordService, HashPasswordError };
 export type { HashPasswordOptions };
