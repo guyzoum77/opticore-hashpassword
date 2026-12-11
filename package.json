@@ -1,6 +1,6 @@
 {
   "name": "opticore-hashing-password",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Hashing password",
   "main": "./dist/index.cjs",
   "module": "./dist/index.mjs",
